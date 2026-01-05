@@ -1,0 +1,892 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Quick MIDI Recorder</title>
+  <style>
+    :root { --bg:#0b0c10; --fg:#e8f0fe; --muted:#a8b3c7; --accent:#50c878; --warn:#e0b100; --danger:#ff6b6b; }
+    html,body{height:100%}
+    body{
+      margin:0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto,
+        "Helvetica Neue", Arial, "Noto Sans JP", "Hiragino Kaku Gothic ProN",
+        Meiryo, sans-serif;
+      background:var(--bg); color:var(--fg)
+    }
+    header{
+      display:flex; gap:12px; align-items:center;
+      padding:12px 16px; border-bottom:1px solid #223;
+      position:sticky; top:0; background:var(--bg); z-index:10
+    }
+    header h1{font-size:18px; margin:0; font-weight:700}
+    main{
+      display:grid; grid-template-columns:360px 1fr; gap:0;
+      height:calc(100% - 58px)
+    }
+    aside{border-right:1px solid #223; padding:12px; overflow:auto}
+    section{padding:12px; overflow:auto}
+    button,input,select{
+      background:#15202b; color:var(--fg);
+      border:1px solid #334; border-radius:8px;
+      padding:8px 10px; font-size:14px
+    }
+    button{cursor:pointer}
+    button.primary{background:#16331f; border-color:#2e6b49}
+    button.ghost{background:transparent; border-color:#334}
+    button:disabled{opacity:.5; cursor:not-allowed}
+    .row{display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+    .stack{display:flex; flex-direction:column; gap:8px}
+    .card{border:1px solid rgb(94, 94, 139); border-radius:12px; padding:10px; background:#0f1117}
+    .pill{
+      display:inline-flex; align-items:center; gap:6px;
+      padding:4px 8px; border-radius:999px;
+      border:1px solid #334; font-size:12px; color:var(--muted)
+    }
+    .muted{color:var(--muted)}
+    .list{display:flex; flex-direction:column; gap:8px}
+    .item{
+      display:flex; align-items:center; justify-content:space-between;
+      gap:10px; padding:10px;
+      border:1px solid #1f2a33; border-radius:10px; background:#0d1218
+    }
+    .item .meta{display:flex; flex-direction:column; gap:4px}
+    .item h3{margin:0; font-size:14px}
+    .item .sub{font-size:12px; color:var(--muted)}
+    .log{
+      height:160px; overflow:auto; background:#0a0f16;
+      border:1px solid #223; border-radius:10px; padding:8px;
+      font-family:ui-monospace,monospace; font-size:12px; white-space:pre-wrap
+    }
+    #recordLamp.recording{ background:#3a0b0b; border-color:#a33; color:#ffbbbb; }
+    #btnStopRec{
+      background:#a33; border-color:#a33; color:#fff;
+      font-weight:700; font-size:16px;
+      border-radius:10px; padding:8px 14px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Quick MIDI Recorder</h1>
+    <span id="midiStatus" class="pill">MIDI: 未接続</span>
+    <span id="recordLamp" class="pill">● 待機中</span>
+    <span id="sessionStat" class="pill">セッション: 0</span>
+    <span class="muted" style="margin-left:auto">HTTPS または http://localhost でご利用ください</span>
+    <button id="btnStopRec">■ 記録停止</button>
+  </header>
+
+  <main>
+    <aside>
+      <div class="stack">
+        <!-- ミニプレーヤー（最上段） -->
+        <div class="card stack">
+          <h2 style="margin:0; font-size:16px">ミニプレーヤー（内蔵シンセ＆外部MIDI）</h2>
+          <div class="row">
+            <button id="btnPlay" disabled>▶ 再生</button>
+            <button id="btnStop" disabled>■ 停止</button>
+            <label>音量
+              <input id="gain" type="range" min="0" max="1" step="0.01" value="0.4" />
+            </label>
+            <label>簡易サスティン <span class="muted">(CC64反映)</span>
+              <input id="respectPedal" type="checkbox" checked />
+            </label>
+          </div>
+          <div class="muted" style="font-size:12px">
+            選択中: <span id="selectedSessionLabel">なし</span>
+          </div>
+        </div>
+
+        <!-- 接続と記録 -->
+        <div class="card stack">
+          <h2 style="margin:0; font-size:16px">接続と記録</h2>
+          <div class="row">
+            <button id="btnConnect" class="primary">MIDIに接続</button>
+            <select id="inputSelect" title="MIDI入力デバイス"></select>
+          </div>
+          <div class="row">
+            <label>無音分割 <span class="muted">(ms)</span>
+              <input id="silenceMs" type="number" min="1000" step="500" value="2000" style="width:120px" />
+            </label>
+            <label>自動保存 <span class="muted">(localStorage)</span>
+              <input id="autoSave" type="checkbox" checked />
+            </label>
+            <label><input id="autoReplay" type="checkbox" /> 即再生モード</label>
+          </div>
+          <div class="row">
+            <button id="btnClearAll" class="ghost" style="color:#ff8888">全セッション削除</button>
+            <button id="btnExport" class="ghost">JSONエクスポート</button>
+            <input id="fileImport" type="file" accept="application/json" hidden />
+            <button id="btnImport" class="ghost">JSONインポート</button>
+          </div>
+        </div>
+
+        <!-- 外部MIDI出力 -->
+        <div class="card stack">
+          <h2 style="margin:0; font-size:16px">外部MIDI出力</h2>
+          <div class="row">
+            <label>出力デバイス
+              <select id="outputSelect" title="MIDI出力デバイス"></select>
+            </label>
+            <button id="btnRefreshOut" class="ghost">更新</button>
+          </div>
+          <div class="row">
+            <label><input id="extPlay" type="checkbox" checked /> 外部MIDIで再生</label>
+            <label><input id="intPlay" type="checkbox" /> 内蔵シンセで再生</label>
+          </div>
+          <div class="row">
+            <label>開始ウェイト <span class="muted">(ms・外部再生用)</span>
+              <input id="extGuardMs" type="number" min="0" step="10" value="80" style="width:100px" />
+            </label>
+            <label title="一部機器では初音安定に効果がある反面、クリックが出る場合があります">
+              <input id="useCC120" type="checkbox" /> CC120(All Sound Off)も送出
+            </label>
+          </div>
+        </div>
+
+        <!-- ログ -->
+        <div class="card stack">
+          <h2 style="margin:0; font-size:16px">ログ</h2>
+          <div class="row">
+            <button id="btnClearLog" class="ghost">ログ消去</button>
+          </div>
+          <div id="log" class="log"></div>
+        </div>
+      </div>
+    </aside>
+
+    <section>
+      <div class="stack">
+        <div class="card">
+          <h2 style="margin:0 0 8px 0; font-size:16px">セッション一覧</h2>
+          <div id="sessionList" class="list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+<script>
+(function(){
+  // ====== ユーティリティ ======
+  const $ = (sel) => document.querySelector(sel);
+  const logEl = $('#log');
+  const log = (...args) => {
+    const s = args.join(' ');
+    logEl.textContent += s + '\n';
+    logEl.scrollTop = logEl.scrollHeight;
+  };
+  const niceTime = (ms) => {
+    const s = Math.floor(ms/1000);
+    const m = Math.floor(s/60);
+    const h = Math.floor(m/60);
+    return (h>0 ? h+':' : '') +
+      String(m%60).padStart(2,'0') + ':' +
+      String(s%60).padStart(2,'0');
+  };
+  const nowIso = () =>
+    new Date().toISOString().replace('T',' ').replace('Z','') + 'Z';
+
+  // ====== ストレージ ======
+  const LS_KEY = 'midi_sessions_v1';
+  const store = {
+    loadAll(){
+      try { return JSON.parse(localStorage.getItem(LS_KEY) || '[]'); }
+      catch { return []; }
+    },
+    saveAll(arr){
+      localStorage.setItem(LS_KEY, JSON.stringify(arr));
+    }
+  };
+
+  // ====== 状態 ======
+  let midiAccess = null;
+  let currentInput = null;
+  let midiOut = null;
+
+  let sessions = store.loadAll();
+  let currentSession = null;
+  let lastActivityTs = 0;
+  let silenceCheckTimer = null;
+
+  let sustainActive = false;
+  const activeNotes = new Set();
+  const pendingSustainNotes = new Set();
+
+  let audio = null;
+  let selectedSessionId = null;
+
+  // ====== UI 参照 ======
+  const midiStatus   = $('#midiStatus');
+  const recordLamp   = $('#recordLamp');
+  const sessionStat  = $('#sessionStat');
+  const inputSelect  = $('#inputSelect');
+  const silenceMsInput = $('#silenceMs');
+  const autoSaveChk  = $('#autoSave');
+  const autoReplay   = $('#autoReplay');
+
+  const btnConnect   = $('#btnConnect');
+  const btnClearAll  = $('#btnClearAll');
+  const btnClearLog  = $('#btnClearLog');
+  const btnExport    = $('#btnExport');
+  const btnImport    = $('#btnImport');
+  const fileImport   = $('#fileImport');
+
+  const sessionList  = $('#sessionList');
+
+  const btnPlay      = $('#btnPlay');
+  const btnStop      = $('#btnStop');
+  const gainSlider   = $('#gain');
+  const respectPedalChk = $('#respectPedal');
+  const selectedLabel = $('#selectedSessionLabel');
+
+  const outputSelect = $('#outputSelect');
+  const btnRefreshOut = $('#btnRefreshOut');
+  const btnStopRec   = $('#btnStopRec');
+  const chkExtPlay   = $('#extPlay');
+  const chkIntPlay   = $('#intPlay');
+  const extGuardMs   = $('#extGuardMs');
+  const useCC120     = $('#useCC120');
+
+  function refreshSessionStat(){
+    sessionStat.textContent = `セッション: ${sessions.length}`;
+  }
+
+  function setRecordLamp(state){
+    const el = recordLamp;
+    el.classList.remove('recording');
+    if(state === 'recording'){
+      el.textContent = '● 記録中';
+      el.classList.add('recording');
+    }else if(state === 'idle'){
+      el.textContent = '● 待機中';
+    }else{
+      el.textContent = '● ';
+    }
+  }
+
+  function renderSessions(){
+    sessionList.innerHTML = '';
+    if(sessions.length === 0){
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'セッションはまだありません。鍵盤を弾くと自動で記録が始まります。';
+      sessionList.appendChild(empty);
+      refreshSessionStat();
+      return;
+    }
+    sessions.forEach((s)=>{
+      const div = document.createElement('div');
+      div.className = 'item';
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const h3 = document.createElement('h3');
+      h3.textContent = s.title || s.startedAt;
+      const sub = document.createElement('div');
+      sub.className = 'sub';
+      const dur = niceTime(s.duration || (s.events?.at(-1)?.time || 0));
+      const countNotes = s.events.filter(e=> e.type==='noteOn' || e.type==='noteOff').length;
+      sub.textContent = `${dur} / イベント${s.events.length}（ノート関連${countNotes}）`;
+      meta.appendChild(h3);
+      meta.appendChild(sub);
+
+      const actions = document.createElement('div');
+      actions.className = 'row';
+      const selBtn = document.createElement('button');
+      selBtn.textContent = (selectedSessionId===s.id)? '選択中' : '選択';
+      selBtn.onclick = () => {
+        selectedSessionId = s.id;
+        selectedLabel.textContent = s.title || s.startedAt;
+        updatePlayerButtons();
+        renderSessions();
+      };
+      const playBtn = document.createElement('button');
+      playBtn.textContent = '▶';
+      playBtn.onclick = () => {
+        selectedSessionId = s.id;
+        selectedLabel.textContent = s.title || s.startedAt;
+        updatePlayerButtons();
+        playSelected();
+      };
+      const delBtn = document.createElement('button');
+      delBtn.className = 'ghost';
+      delBtn.textContent = '削除';
+      delBtn.onclick = () => {
+        if(!confirm('このセッションを削除しますか？')) return;
+        sessions = sessions.filter(x=>x.id!==s.id);
+        persist();
+        renderSessions();
+        if(selectedSessionId === s.id){
+          selectedSessionId = null;
+          selectedLabel.textContent = 'なし';
+          updatePlayerButtons();
+        }
+      };
+
+      actions.appendChild(selBtn);
+      actions.appendChild(playBtn);
+      actions.appendChild(delBtn);
+
+      div.appendChild(meta);
+      div.appendChild(actions);
+      sessionList.appendChild(div);
+    });
+    refreshSessionStat();
+  }
+
+  function persist(){
+    if(autoSaveChk.checked){
+      store.saveAll(sessions);
+    }
+  }
+
+  // ====== 入出力デバイス選択 ======
+  function renderInputList(){
+    inputSelect.innerHTML = '';
+    if(!midiAccess) return;
+
+    const LAST_IN_KEY = 'last_midi_in_id';
+    const lastIn = localStorage.getItem(LAST_IN_KEY);
+
+    for(const input of midiAccess.inputs.values()){
+      const opt = document.createElement('option');
+      opt.value = input.id;
+      opt.textContent = input.name || `MIDI入力(${input.id})`;
+      inputSelect.appendChild(opt);
+    }
+
+    const first = midiAccess.inputs.values().next().value;
+    const targetId = (lastIn && midiAccess.inputs.get(lastIn))
+      ? lastIn : (first?.id);
+
+    if(targetId){
+      inputSelect.value = targetId;
+      selectInputById(targetId);
+    }
+  }
+
+  function renderOutputs(){
+    outputSelect.innerHTML = '';
+    if(!midiAccess) return;
+
+    const LAST_OUT_KEY = 'last_midi_out_id';
+    const lastOut = localStorage.getItem(LAST_OUT_KEY);
+
+    for(const o of midiAccess.outputs.values()){
+      const opt = document.createElement('option');
+      opt.value = o.id;
+      opt.textContent = o.name || `MIDI出力(${o.id})`;
+      outputSelect.appendChild(opt);
+    }
+
+    const first = midiAccess.outputs.values().next().value;
+    const targetId = (lastOut && midiAccess.outputs.get(lastOut))
+      ? lastOut : (first?.id);
+
+    if(targetId){
+      outputSelect.value = targetId;
+      midiOut = midiAccess.outputs.get(targetId);
+    }
+  }
+
+  function selectInputById(id){
+    if(currentInput){
+      currentInput.onmidimessage = null;
+    }
+    currentInput = midiAccess.inputs.get(id) || null;
+    if(currentInput){
+      currentInput.onmidimessage = onMidiMessage;
+      log('入力デバイス:', currentInput.name);
+      localStorage.setItem('last_midi_in_id', id);
+    }
+  }
+
+  // ====== 記録ロジック ======
+  function ensureSession(t0){
+    if(!currentSession){
+      // 再生中なら即停止（相互排他）
+      if(audio?.playing){
+        stopPlayback();
+        allNotesOff();
+      }
+      currentSession = {
+        id: 'S' + Date.now() + '-' + Math.random().toString(16).slice(2,8),
+        title: new Date().toLocaleString(),
+        startedAt: nowIso(),
+        baseTs: (typeof t0 === 'number' ? t0 : performance.now()),
+        events: [],
+        duration: 0
+      };
+      setRecordLamp('recording');
+      log('セッション開始:', currentSession.title);
+    }
+  }
+
+  function endSessionIfActive(){
+    if(!currentSession) return;
+
+    const lastTime = currentSession.events.at(-1)?.time || 0;
+    const noteCount = currentSession.events.filter(
+      e=> e.type==='noteOn' || e.type==='noteOff'
+    ).length;
+
+    // ノートが1つも無ければ破棄
+    if(noteCount === 0){
+      log('セッション破棄（ノートなし）');
+      currentSession = null;
+      setRecordLamp('idle');
+      return;
+    }
+
+    currentSession.duration = lastTime;
+    sessions.unshift(currentSession);
+    persist();
+    log('セッション終了:', currentSession.title,
+        `duration=${niceTime(currentSession.duration)}`);
+
+    const finishedId = currentSession.id;
+    currentSession = null;
+    setRecordLamp('idle');
+    renderSessions();
+
+    // 即再生モード：直後に最新を再生
+    if(autoReplay?.checked){
+      selectedSessionId = finishedId;
+      const s = sessions.find(x=>x.id===finishedId);
+      selectedLabel.textContent = s?.title || '最新';
+      playSelected();
+    }
+  }
+
+  function onMidiMessage(e){
+    const data = e.data;
+    let status = data[0], d1 = data[1] ?? 0, d2 = data[2] ?? 0;
+
+    // システムリアルタイム(F8〜)は無視
+    if(status >= 0xF8) return;
+
+    // NoteOn with velocity 0 → NoteOffに正規化
+    if((status & 0xf0) === 0x90 && d2 === 0){
+      status = 0x80 | (status & 0x0f);
+    }
+
+    const type = status & 0xf0;
+    const ch   = (status & 0x0f) + 1;
+
+    const isMusical =
+      (type===0x80 || type===0x90 || type===0xA0 ||
+       type===0xB0 || type===0xC0 || type===0xD0 || type===0xE0);
+
+    if(isMusical){
+      ensureSession(e.timeStamp);
+    }
+
+    const t = (currentSession ? (e.timeStamp - currentSession.baseTs) : 0);
+    let eventObj = null;
+
+    if(type === 0x90){ // Note On
+      activeNotes.add(d1);
+      eventObj = {type:'noteOn', ch, note:d1, velocity:d2, time:t};
+    }else if(type === 0x80){ // Note Off
+      activeNotes.delete(d1);
+      eventObj = {type:'noteOff', ch, note:d1, velocity:d2, time:t};
+      if(sustainActive) pendingSustainNotes.add(d1);
+    }else if(type === 0xB0){ // CC
+      const cc  = d1;
+      const val = d2;
+      eventObj = {type:'cc', ch, cc, value:val, time:t};
+      if(cc === 64){
+        const was = sustainActive;
+        sustainActive = val >= 64;
+        if(was && !sustainActive){
+          pendingSustainNotes.clear();
+        }
+      }
+    }else if(isMusical){
+      eventObj = {
+        type:'raw',
+        data:Array.from(data),
+        time:t
+      };
+    }else{
+      return;
+    }
+
+    if(currentSession && eventObj){
+      currentSession.events.push(eventObj);
+      lastActivityTs = performance.now();
+    }
+
+    // ログ
+    if(type===0x90){
+      log(`NoteOn ch${ch} n=${d1} v=${d2}`);
+    }else if(type===0x80){
+      log(`NoteOff ch${ch} n=${d1} v=${d2}`);
+    }else if(type===0xB0){
+      if(d1===64) log(`CC64(SUS) ch${ch} v=${d2}`);
+      else log(`CC ch${ch} cc=${d1} v=${d2}`);
+    }else if(isMusical){
+      log(`MIDI 0x${type.toString(16)} data=[${d1},${d2}]`);
+    }
+  }
+
+  function startSilenceWatcher(){
+    if(silenceCheckTimer) clearInterval(silenceCheckTimer);
+    silenceCheckTimer = setInterval(()=>{
+      if(!currentSession) return;
+      const silenceMs = Number(silenceMsInput.value || 2000);
+      const idle = performance.now() - lastActivityTs;
+      const isQuiet = (activeNotes.size===0 && !sustainActive);
+      if(isQuiet && idle > silenceMs){
+        endSessionIfActive();
+      }
+    }, 250);
+  }
+
+  // ====== MIDI 接続 ======
+  async function connectMIDI(){
+    try{
+      midiAccess = await navigator.requestMIDIAccess({sysex:false});
+      midiStatus.textContent = 'MIDI: 接続済み';
+
+      renderInputList();
+      renderOutputs();
+
+      midiAccess.onstatechange = (e)=>{
+        log('状態変化:', e.port.type, e.port.name, e.port.state);
+        renderInputList();
+        renderOutputs();
+        if(currentInput && e.port.type==='input' &&
+           e.port.id===currentInput.id && e.port.state==='disconnected'){
+          currentInput.onmidimessage = null;
+          currentInput = null;
+        }
+      };
+
+      startSilenceWatcher();
+    }catch(err){
+      midiStatus.textContent = 'MIDI: 失敗';
+      log('MIDI接続エラー:', err.message || err);
+      alert('MIDIへのアクセスに失敗しました。HTTPS または localhost で開いているかをご確認ください。');
+    }
+  }
+
+  // ====== 内蔵シンセ ======
+  function initAudio(){
+    if(audio) return audio;
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const master = ctx.createGain();
+    master.gain.value = Number(gainSlider.value || 0.4);
+    master.connect(ctx.destination);
+    const voices = new Map();
+    audio = {ctx, master, voices, timers:[], playing:false};
+    return audio;
+  }
+
+  function midiNoteToFreq(n){
+    return 440 * Math.pow(2,(n-69)/12);
+  }
+
+  function startVoice(note){
+    const a = initAudio();
+    const t = a.ctx.currentTime;
+    const osc = a.ctx.createOscillator();
+    const g   = a.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = midiNoteToFreq(note);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.6, t+0.005);
+    g.gain.linearRampToValueAtTime(0.5, t+0.030);
+    osc.connect(g).connect(a.master);
+    osc.start();
+    const arr = a.voices.get(note) || [];
+    arr.push({osc,g});
+    a.voices.set(note, arr);
+  }
+
+  function stopVoice(note){
+    if(!audio) return;
+    const arr = audio.voices.get(note) || [];
+    const t   = audio.ctx.currentTime;
+    arr.forEach(v=>{
+      v.g.gain.cancelScheduledValues(t);
+      v.g.gain.setTargetAtTime(0, t, 0.05);
+      setTimeout(()=>{
+        try{
+          v.osc.stop();
+          v.osc.disconnect();
+          v.g.disconnect();
+        }catch{}
+      }, 200);
+    });
+    audio.voices.delete(note);
+  }
+
+  function stopAllVoices(){
+    if(!audio) return;
+    for(const n of Array.from(audio.voices.keys())){
+      stopVoice(n);
+    }
+  }
+
+  // ====== 外部MIDIユーティリティ ======
+  function sendCC(ch, cc, val){
+    if(!midiOut) return;
+    midiOut.send([0xB0 | ((ch-1)&0x0f), cc, val]);
+  }
+
+  function allNotesOff(){
+    stopAllVoices();
+    sustainActive = false;
+    if(midiOut){
+      for(let ch=1; ch<=16; ch++){
+        try{ sendCC(ch,64,0); }catch{}
+        try{ sendCC(ch,123,0); }catch{}
+        if(useCC120?.checked){
+          try{ sendCC(ch,120,0); }catch{}
+        }
+      }
+    }
+  }
+
+  // ====== 再生 ======
+  function updatePlayerButtons(){
+    const hasSel = !!selectedSessionId;
+    btnPlay.disabled = !hasSel;
+    btnStop.disabled = !(audio?.playing);
+  }
+
+  function stopPlayback(){
+    if(!audio) return;
+    audio.playing = false;
+    audio.timers.forEach(clearTimeout);
+    audio.timers = [];
+    allNotesOff();
+    updatePlayerButtons();
+  }
+
+  function playSelected(){
+    if(!selectedSessionId){
+      alert('セッションを選択してください。');
+      return;
+    }
+    const s = sessions.find(x=>x.id===selectedSessionId);
+    if(!s){
+      alert('選択したセッションが見つかりません。');
+      return;
+    }
+
+    // 記録中なら先に終了
+    if(currentSession){
+      endSessionIfActive();
+    }
+    // 再生中なら止める
+    if(audio?.playing){
+      stopPlayback();
+    }
+    allNotesOff();
+
+    const a = initAudio();
+    a.master.gain.value = Number(gainSlider.value || 0.4);
+
+    const respectPedal = respectPedalChk.checked;
+    let pedal = false;
+    const sustaining = new Set();
+
+    const useInt = chkIntPlay.checked;
+    const useExt = chkExtPlay.checked && !!midiOut;
+
+    audio.playing = false;
+    audio.timers.forEach(clearTimeout);
+    audio.timers = [];
+    stopAllVoices();
+
+    const schedule = (delay, fn)=>{
+      const id = setTimeout(fn, delay);
+      audio.timers.push(id);
+    };
+
+    const baseGuard = (useExt ? Number(extGuardMs.value || 0) : 0);
+
+    s.events.forEach(ev=>{
+      const delay = baseGuard + Math.max(0, ev.time);
+      if(ev.type === 'noteOn'){
+        schedule(delay, ()=>{
+          if(useInt) startVoice(ev.note);
+          if(useExt){
+            const st = 0x90 | ((ev.ch-1)&0x0f);
+            midiOut.send([st, ev.note, ev.velocity]);
+          }
+        });
+      }else if(ev.type === 'noteOff'){
+        schedule(delay, ()=>{
+          if(useInt){
+            if(respectPedal && pedal){
+              sustaining.add(ev.note);
+            }else{
+              stopVoice(ev.note);
+            }
+          }
+          if(useExt){
+            const st = 0x80 | ((ev.ch-1)&0x0f);
+            midiOut.send([st, ev.note, ev.velocity]);
+          }
+        });
+      }else if(ev.type === 'cc' && ev.cc === 64){
+        schedule(delay, ()=>{
+          if(useInt){
+            pedal = ev.value >= 64;
+            if(!pedal){
+              sustaining.forEach(n=>stopVoice(n));
+              sustaining.clear();
+            }
+          }
+          if(useExt){
+            const st = 0xB0 | ((ev.ch-1)&0x0f);
+            midiOut.send([st, 64, ev.value]);
+          }
+        });
+      }else if(ev.type === 'cc'){
+        schedule(delay, ()=>{
+          if(useExt){
+            const st = 0xB0 | ((ev.ch-1)&0x0f);
+            midiOut.send([st, ev.cc, ev.value]);
+          }
+        });
+      }
+    });
+
+    const total = (s.duration || (s.events.at(-1)?.time || 0)) + baseGuard;
+    const done = ()=>{
+      audio.playing = false;
+      updatePlayerButtons();
+    };
+    const id = setTimeout(done, total + 500);
+    audio.timers.push(id);
+
+    audio.playing = true;
+    updatePlayerButtons();
+  }
+
+  // ====== イベント配線 ======
+  btnConnect.addEventListener('click', async()=>{
+    if(!('requestMIDIAccess' in navigator)){
+      alert('このブラウザは Web MIDI API に未対応です。Chrome / Edge / Safari(一部) をお試しください。');
+      return;
+    }
+    await connectMIDI();
+  });
+
+  inputSelect.addEventListener('change', (e)=>{
+    if(!midiAccess) return;
+    selectInputById(e.target.value);
+  });
+
+  btnClearAll.addEventListener('click', ()=>{
+    if(!confirm('保存済みのすべてのセッションを削除します。よろしいですか？')) return;
+    sessions = [];
+    persist();
+    renderSessions();
+  });
+
+  btnClearLog.addEventListener('click', ()=>{
+    logEl.textContent = '';
+  });
+
+  btnExport.addEventListener('click', ()=>{
+    const blob = new Blob(
+      [JSON.stringify({version:1, exportedAt:nowIso(), sessions}, null, 2)],
+      {type:'application/json'}
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const ymd = new Date().toISOString().slice(0,10).replace(/-/g,'');
+    a.download = `quick_midi_recorder_sessions_${ymd}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  btnImport.addEventListener('click', ()=> fileImport.click());
+
+  fileImport.addEventListener('change', async(e)=>{
+    const file = e.target.files?.[0];
+    if(!file) return;
+    const text = await file.text();
+    try{
+      const data = JSON.parse(text);
+      if(Array.isArray(data)) sessions = data;
+      else if(Array.isArray(data.sessions)) sessions = data.sessions;
+      else throw new Error('形式が不明です');
+      persist();
+      renderSessions();
+      alert('インポートに成功しました');
+    }catch(err){
+      alert('インポートに失敗: ' + (err.message || err));
+    }
+    fileImport.value = '';
+  });
+
+  btnPlay.addEventListener('click', playSelected);
+  btnStop.addEventListener('click', ()=>{ stopPlayback(); });
+
+  gainSlider.addEventListener('input', ()=>{
+    if(audio) audio.master.gain.value = Number(gainSlider.value);
+  });
+
+  btnRefreshOut.addEventListener('click', renderOutputs);
+
+  outputSelect.addEventListener('change', (e)=>{
+    midiOut = midiAccess?.outputs.get(e.target.value) || null;
+    if(midiOut){
+      localStorage.setItem('last_midi_out_id', e.target.value);
+    }
+  });
+
+  btnStopRec.addEventListener('click', ()=>{
+    endSessionIfActive();
+    allNotesOff();
+  });
+
+  // スペースキー：
+  // ・録音中: 記録停止＋無音
+  // ・再生中: 再生停止＋無音
+  // ・待機中: 最新セッションを再生
+  window.addEventListener('keydown', (e)=>{
+    if(e.code === 'Space' || e.key === ' '){
+      // 録音中
+      if(currentSession){
+        e.preventDefault();
+        endSessionIfActive();
+        allNotesOff();
+        return;
+      }
+      // 再生中
+      if(audio?.playing){
+        e.preventDefault();
+        stopPlayback();
+        allNotesOff();
+        return;
+      }
+      // 待機中 → 最新セッション再生
+      const latest = sessions.find(
+        s=> (s.events||[]).some(ev=> ev.type==='noteOn' || ev.type==='noteOff')
+      );
+      if(latest){
+        e.preventDefault();
+        selectedSessionId = latest.id;
+        selectedLabel.textContent = latest.title || latest.startedAt;
+        updatePlayerButtons();
+        playSelected();
+        return;
+      }
+    }
+  });
+
+  // 初期描画
+  renderSessions();
+  setRecordLamp('idle');
+})();
+</script>
+</body>
+</html>
